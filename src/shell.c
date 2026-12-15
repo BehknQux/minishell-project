@@ -5,8 +5,20 @@
 
 #include "shell.h"
 
-/* First version: only splits the line on whitespace.
-   Quotes and redirections will be added later. */
+static int add_arg(struct command *cmd, char *word)
+{
+    if (cmd->argc == MAX_ARGS) {
+        fprintf(stderr, "minishell: too many arguments\n");
+        return -1;
+    }
+    cmd->argv[cmd->argc++] = word;
+    cmd->argv[cmd->argc] = NULL;
+    return 0;
+}
+
+/* Splits the line into words. Text inside '...' or "..." stays one word.
+   Redirections will be added later.
+   The caller must call free_command() after this, even when it fails. */
 int parse_line(const char *line, struct command *cmd)
 {
     const char *p = line;
@@ -22,21 +34,33 @@ int parse_line(const char *line, struct command *cmd)
     w = cmd->buf;
 
     for (;;) {
+        char *word;
+
         while (isspace((unsigned char)*p))
             p++;
         if (*p == '\0')
             break;
 
-        if (cmd->argc == MAX_ARGS) {
-            fprintf(stderr, "minishell: too many arguments\n");
-            return -1;
+        word = w;
+        while (*p != '\0' && !isspace((unsigned char)*p)) {
+            if (*p == '\'' || *p == '"') {
+                char q = *p++;
+
+                while (*p != '\0' && *p != q)
+                    *w++ = *p++;
+                if (*p != q) {
+                    fprintf(stderr, "minishell: syntax error: missing closing quote\n");
+                    return -1;
+                }
+                p++;
+            } else {
+                *w++ = *p++;
+            }
         }
-        cmd->argv[cmd->argc++] = w;
-        while (*p != '\0' && !isspace((unsigned char)*p))
-            *w++ = *p++;
         *w++ = '\0';
+        if (add_arg(cmd, word) < 0)
+            return -1;
     }
-    cmd->argv[cmd->argc] = NULL;
 
     return cmd->argc == 0 ? 1 : 0;
 }
