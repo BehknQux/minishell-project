@@ -174,9 +174,167 @@ int cmd_myunlink(int argc, char **argv)
     return 0;
 }
 
+struct bench_file {
+    const char *path;
+    int fd;
+    struct stat info;
+};
+
+static size_t parse_buffer_size(const char *text)
+{
+    if (strcmp(text, "128") == 0)
+        return 128;
+    if (strcmp(text, "1024") == 0)
+        return 1024;
+    if (strcmp(text, "8192") == 0)
+        return 8192;
+    if (strcmp(text, "65536") == 0)
+        return 65536;
+    return 0;
+}
+
+/* The caller closes the descriptor even if fstat() fails. */
+static int open_bench_file(struct bench_file *file, int flags)
+{
+    do {
+        file->fd = open(file->path, flags, 0666);
+    } while (file->fd == -1 && errno == EINTR);
+    if (file->fd == -1)
+        return path_error("mycat_bench: open", file->path);
+
+    while (fstat(file->fd, &file->info) == -1) {
+        if (errno != EINTR)
+            return path_error("mycat_bench: fstat", file->path);
+    }
+    if (S_ISDIR(file->info.st_mode)) {
+        fprintf(stderr, "mycat_bench: '%s' is a directory\n", file->path);
+        return 1;
+    }
+    return 0;
+}
+
+static int copy_bytewise(const struct bench_file *src,
+                         const struct bench_file *dst)
+{
+    unsigned char c;
+
+    for (;;) {
+        ssize_t n = read(src->fd, &c, 1);
+        if (n == 0)
+            return 0;
+        if (n == -1) {
+            if (errno == EINTR)
+                continue;
+            return path_error("mycat_bench: read", src->path);
+        }
+        /* Retry the same byte if the write was interrupted. */
+        do {
+            n = write(dst->fd, &c, 1);
+        } while (n == -1 && errno == EINTR);
+        if (n == 0)
+            errno = EIO;
+        if (n != 1)
+            return path_error("mycat_bench: write", dst->path);
+    }
+}
+
+static int write_all(int fd, const unsigned char *data, size_t length)
+{
+    size_t done = 0;
+
+    while (done < length) {
+        ssize_t n = write(fd, data + done, length - done);
+        if (n == -1) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0) {
+            errno = EIO;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int copy_buffered(const struct bench_file *src,
+                         const struct bench_file *dst,
+                         unsigned char *buffer, size_t size)
+{
+    for (;;) {
+        ssize_t n = read(src->fd, buffer, size);
+        if (n == 0)
+            return 0;
+        if (n == -1) {
+            if (errno == EINTR)
+                continue;
+            return path_error("mycat_bench: read", src->path);
+        }
+        if (write_all(dst->fd, buffer, (size_t)n) == -1)
+            return path_error("mycat_bench: write", dst->path);
+    }
+}
+
 int cmd_mycat_bench(int argc, char **argv)
 {
-    (void)argc;
-    fprintf(stderr, "%s: not implemented yet\n", argv[0]);
-    return 1;
+    unsigned char *buffer = NULL;
+    size_t size = 0;
+    int status = 1;
+
+    if (argc != 5) {
+        fprintf(stderr, "Usage: mycat_bench METHOD BUFSIZE src dst\n");
+        return 1;
+    }
+    const char *method = argv[1];
+    struct bench_file src = { .path = argv[3], .fd = -1 };
+    struct bench_file dst = { .path = argv[4], .fd = -1 };
+
+    /* Method A ignores BUFSIZE and uses a single local byte. */
+    if (strcmp(method, "B") == 0) {
+        size = parse_buffer_size(argv[2]);
+        if (size == 0) {
+            fprintf(stderr, "mycat_bench: invalid buffer size '%s' "
+                    "(expected 128, 1024, 8192 or 65536)\n", argv[2]);
+            return 1;
+        }
+        buffer = malloc(size);
+        if (buffer == NULL)
+            return path_error("mycat_bench: malloc", src.path);
+    } else if (strcmp(method, "C") == 0 || strcmp(method, "D") == 0) {
+        fprintf(stderr, "mycat_bench: method %s is not implemented yet\n", method);
+        return 1;
+    } else if (strcmp(method, "A") != 0) {
+        fprintf(stderr, "mycat_bench: invalid method '%s'\n", method);
+        return 1;
+    }
+
+    /* O_TRUNC would destroy the source if both names refer to the same file. */
+    if (open_bench_file(&src, O_RDONLY) ||
+        open_bench_file(&dst, O_WRONLY | O_CREAT))
+        goto cleanup;
+    if (src.info.st_dev == dst.info.st_dev && src.info.st_ino == dst.info.st_ino) {
+        fprintf(stderr, "mycat_bench: '%s' and '%s' refer to the same file\n",
+                src.path, dst.path);
+        goto cleanup;
+    }
+    while (ftruncate(dst.fd, 0) == -1) {
+        if (errno != EINTR) {
+            path_error("mycat_bench: ftruncate", dst.path);
+            goto cleanup;
+        }
+    }
+
+    if (strcmp(method, "A") == 0)
+        status = copy_bytewise(&src, &dst);
+    else
+        status = copy_buffered(&src, &dst, buffer, size);
+
+cleanup:
+    if (dst.fd != -1 && close(dst.fd) == -1)
+        status = path_error("mycat_bench: close", dst.path);
+    if (src.fd != -1 && close(src.fd) == -1)
+        status = path_error("mycat_bench: close", src.path);
+    free(buffer);
+    return status;
 }
