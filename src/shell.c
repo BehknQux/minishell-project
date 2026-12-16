@@ -1,7 +1,11 @@
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "shell.h"
 
@@ -71,12 +75,37 @@ void free_command(struct command *cmd)
     cmd->buf = NULL;
 }
 
-/* TODO: fork + execvp + waitpid. For now just show what was parsed. */
 int run_command(struct command *cmd)
 {
-    int i;
+    pid_t pid;
+    int status;
 
-    for (i = 0; i < cmd->argc; i++)
-        printf("arg[%d] = %s\n", i, cmd->argv[i]);
-    return 0;
+    fflush(stdout);   /* the child must not inherit unwritten output */
+    pid = fork();
+    if (pid < 0) {
+        perror("minishell: fork");
+        return 1;
+    }
+
+    if (pid == 0) {
+        execvp(cmd->argv[0], cmd->argv);
+        if (errno == ENOENT) {
+            fprintf(stderr, "minishell: %s: command not found\n", cmd->argv[0]);
+            _exit(127);
+        }
+        fprintf(stderr, "minishell: %s: %s\n", cmd->argv[0], strerror(errno));
+        _exit(126);
+    }
+
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            perror("minishell: waitpid");
+            return 1;
+        }
+    }
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return 1;
 }
