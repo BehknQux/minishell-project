@@ -178,6 +178,7 @@ struct bench_file {
     const char *path;
     int fd;
     struct stat info;
+    FILE *stream;
 };
 
 static size_t parse_buffer_size(const char *text)
@@ -211,6 +212,29 @@ static int open_bench_file(struct bench_file *file, int flags)
         return 1;
     }
     return 0;
+}
+
+static int attach_stream(struct bench_file *file, const char *mode)
+{
+    file->stream = fdopen(file->fd, mode);
+    if (file->stream == NULL)
+        return path_error("mycat_bench: fdopen", file->path);
+    return 0;
+}
+
+static void close_bench_file(struct bench_file *file, int *status)
+{
+    /* After a successful fdopen(), fclose() also closes the descriptor. */
+    if (file->stream != NULL) {
+        if (ferror(file->stream) && *status == 0) {
+            fprintf(stderr, "mycat_bench: stream error on '%s'\n", file->path);
+            *status = 1;
+        }
+        if (fclose(file->stream) == EOF)
+            *status = path_error("mycat_bench: fclose", file->path);
+    } else if (file->fd != -1 && close(file->fd) == -1) {
+        *status = path_error("mycat_bench: close", file->path);
+    }
 }
 
 static int copy_bytewise(const struct bench_file *src,
@@ -276,6 +300,50 @@ static int copy_buffered(const struct bench_file *src,
     }
 }
 
+static int copy_characters(const struct bench_file *src,
+                           const struct bench_file *dst)
+{
+    /* int keeps all byte values, including 0xFF, distinct from EOF. */
+    int c;
+
+    while ((c = fgetc(src->stream)) != EOF) {
+        if (fputc(c, dst->stream) == EOF)
+            return path_error("mycat_bench: fputc", dst->path);
+    }
+    if (ferror(src->stream))
+        return path_error("mycat_bench: fgetc", src->path);
+    return 0;
+}
+
+static int copy_blocks(const struct bench_file *src,
+                       const struct bench_file *dst,
+                       unsigned char *buffer, size_t size)
+{
+    for (;;) {
+        size_t n = fread(buffer, 1, size, src->stream);
+        size_t done = 0;
+
+        if (ferror(src->stream))
+            return path_error("mycat_bench: fread", src->path);
+        if (n == 0) {
+            if (feof(src->stream))
+                return 0;
+            errno = EIO;
+            return path_error("mycat_bench: fread", src->path);
+        }
+        while (done < n) {
+            size_t written = fwrite(buffer + done, 1, n - done, dst->stream);
+            if (ferror(dst->stream))
+                return path_error("mycat_bench: fwrite", dst->path);
+            if (written == 0) {
+                errno = EIO;
+                return path_error("mycat_bench: fwrite", dst->path);
+            }
+            done += written;
+        }
+    }
+}
+
 int cmd_mycat_bench(int argc, char **argv)
 {
     unsigned char *buffer = NULL;
@@ -290,8 +358,8 @@ int cmd_mycat_bench(int argc, char **argv)
     struct bench_file src = { .path = argv[3], .fd = -1 };
     struct bench_file dst = { .path = argv[4], .fd = -1 };
 
-    /* Method A ignores BUFSIZE and uses a single local byte. */
-    if (strcmp(method, "B") == 0) {
+    /* A and C ignore BUFSIZE. B and D use an explicit copy buffer. */
+    if (strcmp(method, "B") == 0 || strcmp(method, "D") == 0) {
         size = parse_buffer_size(argv[2]);
         if (size == 0) {
             fprintf(stderr, "mycat_bench: invalid buffer size '%s' "
@@ -301,10 +369,7 @@ int cmd_mycat_bench(int argc, char **argv)
         buffer = malloc(size);
         if (buffer == NULL)
             return path_error("mycat_bench: malloc", src.path);
-    } else if (strcmp(method, "C") == 0 || strcmp(method, "D") == 0) {
-        fprintf(stderr, "mycat_bench: method %s is not implemented yet\n", method);
-        return 1;
-    } else if (strcmp(method, "A") != 0) {
+    } else if (strcmp(method, "A") != 0 && strcmp(method, "C") != 0) {
         fprintf(stderr, "mycat_bench: invalid method '%s'\n", method);
         return 1;
     }
@@ -318,6 +383,11 @@ int cmd_mycat_bench(int argc, char **argv)
                 src.path, dst.path);
         goto cleanup;
     }
+    /* fdopen() preserves the existing contents until we explicitly truncate. */
+    if (strcmp(method, "C") == 0 || strcmp(method, "D") == 0) {
+        if (attach_stream(&src, "rb") || attach_stream(&dst, "wb"))
+            goto cleanup;
+    }
     while (ftruncate(dst.fd, 0) == -1) {
         if (errno != EINTR) {
             path_error("mycat_bench: ftruncate", dst.path);
@@ -327,14 +397,18 @@ int cmd_mycat_bench(int argc, char **argv)
 
     if (strcmp(method, "A") == 0)
         status = copy_bytewise(&src, &dst);
-    else
+    else if (strcmp(method, "B") == 0)
         status = copy_buffered(&src, &dst, buffer, size);
+    else if (strcmp(method, "C") == 0)
+        status = copy_characters(&src, &dst);
+    else
+        status = copy_blocks(&src, &dst, buffer, size);
 
 cleanup:
-    if (dst.fd != -1 && close(dst.fd) == -1)
-        status = path_error("mycat_bench: close", dst.path);
-    if (src.fd != -1 && close(src.fd) == -1)
-        status = path_error("mycat_bench: close", src.path);
+    if (dst.stream != NULL && fflush(dst.stream) == EOF)
+        status = path_error("mycat_bench: fflush", dst.path);
+    close_bench_file(&dst, &status);
+    close_bench_file(&src, &status);
     free(buffer);
     return status;
 }
