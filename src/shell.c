@@ -9,6 +9,52 @@
 
 #include "shell.h"
 
+#define MAX_FD 255
+
+static int all_digits(const char *s)
+{
+    for (; *s; s++)
+        if (!isdigit((unsigned char)*s))
+            return 0;
+    return 1;
+}
+
+/* Reads one operator (<, >, >>) starting at *pp.
+   fd_text holds the digits typed right before it, e.g. "2" in "2>", or "". */
+static int read_operator(const char **pp, const char *fd_text, struct redirection *r)
+{
+    const char *p = *pp;
+
+    r->path = NULL;
+    r->target_fd = -1;
+
+    if (*p == '<') {
+        r->type = REDIR_IN;
+        r->fd = 0;
+        p++;
+    } else {
+        r->fd = 1;
+        p++;
+        if (*p == '>') {
+            r->type = REDIR_APPEND;
+            p++;
+        } else {
+            r->type = REDIR_OUT;
+        }
+    }
+
+    if (fd_text[0] != '\0') {
+        if (strlen(fd_text) > 3 || atoi(fd_text) > MAX_FD) {
+            fprintf(stderr, "minishell: bad file descriptor '%s'\n", fd_text);
+            return -1;
+        }
+        r->fd = atoi(fd_text);
+    }
+
+    *pp = p;
+    return 0;
+}
+
 static int add_arg(struct command *cmd, char *word)
 {
     if (cmd->argc == MAX_ARGS) {
@@ -20,13 +66,12 @@ static int add_arg(struct command *cmd, char *word)
     return 0;
 }
 
-/* Splits the line into words. Text inside '...' or "..." stays one word.
-   Redirections will be added later.
-   The caller must call free_command() after this, even when it fails. */
+/* The caller must call free_command() after this, even when it fails. */
 int parse_line(const char *line, struct command *cmd)
 {
     const char *p = line;
     char *w;
+    struct redirection *pending = NULL;   /* redirection still waiting for its file name */
 
     memset(cmd, 0, sizeof(*cmd));
     /* every input char is copied at most once, plus one '\0' per word */
@@ -39,6 +84,8 @@ int parse_line(const char *line, struct command *cmd)
 
     for (;;) {
         char *word;
+        int quoted = 0;
+        int is_op = 0;
 
         while (isspace((unsigned char)*p))
             p++;
@@ -50,6 +97,7 @@ int parse_line(const char *line, struct command *cmd)
             if (*p == '\'' || *p == '"') {
                 char q = *p++;
 
+                quoted = 1;
                 while (*p != '\0' && *p != q)
                     *w++ = *p++;
                 if (*p != q) {
@@ -57,16 +105,56 @@ int parse_line(const char *line, struct command *cmd)
                     return -1;
                 }
                 p++;
+            } else if (*p == '<' || *p == '>') {
+                struct redirection *r;
+
+                *w = '\0';
+                /* "file>x" ends the word "file"; "2>x" makes 2 part of the operator */
+                if (w != word && (quoted || !all_digits(word)))
+                    break;
+                if (pending != NULL) {
+                    fprintf(stderr, "minishell: syntax error: missing file name after redirection\n");
+                    return -1;
+                }
+                if (cmd->nredirs == MAX_REDIRS) {
+                    fprintf(stderr, "minishell: too many redirections\n");
+                    return -1;
+                }
+                r = &cmd->redirs[cmd->nredirs++];
+                if (read_operator(&p, word, r) < 0)
+                    return -1;
+                pending = r;
+                w = word;
+                is_op = 1;
+                break;
             } else {
                 *w++ = *p++;
             }
         }
+        if (is_op)
+            continue;
+
         *w++ = '\0';
-        if (add_arg(cmd, word) < 0)
+        if (pending != NULL) {
+            pending->path = word;
+            pending = NULL;
+        } else if (add_arg(cmd, word) < 0) {
             return -1;
+        }
     }
 
-    return cmd->argc == 0 ? 1 : 0;
+    if (pending != NULL) {
+        fprintf(stderr, "minishell: syntax error: missing file name after redirection\n");
+        return -1;
+    }
+    if (cmd->argc == 0) {
+        if (cmd->nredirs > 0) {
+            fprintf(stderr, "minishell: syntax error: missing command\n");
+            return -1;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 void free_command(struct command *cmd)
@@ -88,6 +176,10 @@ int run_command(struct command *cmd)
     }
 
     if (pid == 0) {
+        /* only the child changes its descriptors, the shell keeps its own */
+        if (apply_redirections(cmd->redirs, cmd->nredirs) < 0)
+            _exit(1);
+
         execvp(cmd->argv[0], cmd->argv);
         if (errno == ENOENT) {
             fprintf(stderr, "minishell: %s: command not found\n", cmd->argv[0]);
