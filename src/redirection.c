@@ -24,9 +24,18 @@ int apply_redirections(const struct redirection *r, int n)
 {
     int i;
 
-    /* applied in the order they were typed */
+    /* left to right: "> f 2>&1" and "2>&1 > f" give different results */
     for (i = 0; i < n; i++) {
         int fd;
+
+        if (r[i].type == REDIR_DUP) {
+            if (dup2(r[i].target_fd, r[i].fd) < 0) {
+                fprintf(stderr, "minishell: %d>&%d: %s\n",
+                        r[i].fd, r[i].target_fd, strerror(errno));
+                return -1;
+            }
+            continue;
+        }
 
         fd = open_target(&r[i]);
         if (fd < 0) {

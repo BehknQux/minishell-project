@@ -19,7 +19,7 @@ static int all_digits(const char *s)
     return 1;
 }
 
-/* Reads one operator (<, >, >>) starting at *pp.
+/* Reads one operator (<, >, >>, >&M) starting at *pp.
    fd_text holds the digits typed right before it, e.g. "2" in "2>", or "". */
 static int read_operator(const char **pp, const char *fd_text, struct redirection *r)
 {
@@ -38,6 +38,22 @@ static int read_operator(const char **pp, const char *fd_text, struct redirectio
         if (*p == '>') {
             r->type = REDIR_APPEND;
             p++;
+        } else if (*p == '&') {
+            p++;
+            if (!isdigit((unsigned char)*p)) {
+                fprintf(stderr, "minishell: syntax error near '>&'\n");
+                return -1;
+            }
+            r->type = REDIR_DUP;
+            r->target_fd = 0;
+            while (isdigit((unsigned char)*p)) {
+                r->target_fd = r->target_fd * 10 + (*p - '0');
+                if (r->target_fd > MAX_FD) {
+                    fprintf(stderr, "minishell: bad file descriptor in '>&'\n");
+                    return -1;
+                }
+                p++;
+            }
         } else {
             r->type = REDIR_OUT;
         }
@@ -123,7 +139,8 @@ int parse_line(const char *line, struct command *cmd)
                 r = &cmd->redirs[cmd->nredirs++];
                 if (read_operator(&p, word, r) < 0)
                     return -1;
-                pending = r;
+                if (r->type != REDIR_DUP)
+                    pending = r;
                 w = word;
                 is_op = 1;
                 break;
