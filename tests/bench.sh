@@ -5,23 +5,37 @@ export LC_ALL=C
 unset CDPATH
 umask 077
 
-source_bytes=20971520
+mode=${1-}
 repetitions=3
-configs=(A:1 B:128 B:1024 B:8192 B:65536 C:1 D:128 D:1024 D:8192 D:65536)
+configs=(B:128 B:1024 B:8192 B:65536 C:1 D:128 D:1024 D:8192 D:65536)
+if [[ $mode == --large || $mode == --large-dry-run ]]; then
+    source_bytes=524288000
+    prefix=e4_large
+    buffer_note='C ignores BUFSIZE=128.'
+else
+    source_bytes=20971520
+    prefix=e4
+    configs=(A:1 "${configs[@]}")
+    buffer_note='A and C ignore BUFSIZE=128.'
+fi
 total=$((${#configs[@]} * repetitions))
 
 usage() {
     cat <<'HELP'
-Usage: bash tests/bench.sh [--help | --dry-run | --check | --new-run]
+Usage: bash tests/bench.sh [--help | --dry-run | --check | --new-run | --large | --large-dry-run]
 
   (no option)  Run E4 and save e4_raw.csv, e4_summary.csv and
                e4_environment.csv in doc/results. Existing files are protected.
   --new-run    Run E4 in a new, unique results directory under doc/results.
   --dry-run    Print the 30 planned copies without building, timing or saving.
   --check      Check tools, rebuild minishell and probe dispatch without timing.
+  --large      Run 27 supplemental copies of one 500 MiB source (B, C, D).
+               Save e4_large_*.csv separately and remove each output after checking it.
+  --large-dry-run  Preview the 500 MiB plan without building, timing or saving.
   --help       Show this message.
 
-Run as a normal user. E4 uses one 20 MiB source, 10 configurations and
+On WSL, set E4_WSL_DRIVE if the distribution is hosted outside /mnt/c.
+Run as a normal user. Default E4 uses one 20 MiB source, 10 configurations and
 3 consecutive repetitions each. A and C ignore the BUFSIZE argument 128
 and operate on one byte at a time. B and D use the specified block size.
 GNU /usr/bin/time measures minishell. Caches are not cleared. Earlier reads
@@ -109,11 +123,25 @@ record_environment() {
     meta repetitions "$repetitions"
     meta planned_runs "$total"
     meta configurations "${configs[*]}"
-    meta buffer_policy 'A and C ignore BUFSIZE=128. The recorded 1 is the application operation size.'
+    meta buffer_policy "$buffer_note The recorded 1 is the application operation size."
     meta time_version "${time_version%%$'\n'*}"
     meta measurement_command "printf '%s\n' '<command>' | /usr/bin/time -q -f '%e,%U,%S' -o timing '$minishell' >stdout 2>stderr"
     meta execution_order 'Sequential in configuration order. Raw rows and numbered commands follow actual execution order. No retries.'
     meta cache_policy 'No cache clearing. Generation, SHA-256 and cmp may warm caches for later runs. Verification is outside timing.'
+}
+
+# WSL's virtual filesystem can report more free space than the host drive.
+check_large_space() {
+    local needed=$1 path blocks unit
+    local paths=("$work")
+    if [[ -n ${WSL_DISTRO_NAME:-} ]]; then
+        paths+=("${E4_WSL_DRIVE:-/mnt/c}")
+    fi
+    for path in "${paths[@]}"; do
+        read -r blocks unit < <(stat -f -c '%a %S' -- "$path") ||
+            die "Cannot check free space on $path."
+        (( blocks * unit >= needed )) || die "Need $needed free bytes on $path."
+    done
 }
 
 measure() {
@@ -124,6 +152,7 @@ measure() {
     local -a errors=()
 
     rm -f -- "$dst"
+    if [[ $mode == --large ]]; then check_large_space "$source_bytes"; fi
     : >timing
     printf '%s\n' "$command" |
         /usr/bin/time -q -f '%e,%U,%S' -o timing "$minishell" >stdout 2>stderr || rc=$?
@@ -164,6 +193,7 @@ measure() {
     if [[ $status == FAIL ]]; then meta "run_${index}_errors" "${errors[*]}"; fi
     if [[ -s stdout ]]; then meta "run_${index}_stdout" "$(<stdout)"; fi
     if [[ -s stderr ]]; then meta "run_${index}_stderr" "$(<stderr)"; fi
+    if [[ $mode == --large ]]; then rm -f -- "$dst"; fi
     printf '%02d/%d %s %s rep=%d %s\n' "$index" "$total" "$method" "$size" "$rep" "$status"
     (( source_changed == 0 )) || die 'Cannot continue with a changed source.'
 }
@@ -180,7 +210,7 @@ run_plan() {
         command="mycat_bench $method $arg source.bin $dst"
         for ((rep = 1; rep <= repetitions; rep++)); do
             ((index += 1))
-            if [[ $mode == --dry-run ]]; then
+            if [[ $mode == --dry-run || $mode == --large-dry-run ]]; then
                 printf 'PLAN %02d method=%s buffer_size_bytes=%s repetition=%d command="%s"\n' \
                     "$index" "$method" "$size" "$rep" "$command"
             else
@@ -190,7 +220,7 @@ run_plan() {
     done
 }
 
-# Include all ten configurations, even if the experiment stopped early.
+# Include all configurations, even if the experiment stopped early.
 summarize() {
     awk -F, -v configs="${configs[*]}" -v required="$repetitions" '
         {
@@ -231,9 +261,9 @@ finish() {
             {
                 printf '%s\n' 'method,buffer_size_bytes,repetition,real_seconds,user_seconds,system_seconds,source_size_bytes,copy_status' &&
                 cat rows
-            } >"$results/e4_raw.csv" &&
-            summarize >"$results/e4_summary.csv" &&
-            cat environment >"$results/e4_environment.csv"
+            } >"$results/${prefix}_raw.csv" &&
+            summarize >"$results/${prefix}_summary.csv" &&
+            cat environment >"$results/${prefix}_environment.csv"
         ); then
             printf 'ERROR: could not save all results. Recorded rows and diagnostics follow.\n' >&2
             cat rows environment >&2
@@ -247,14 +277,13 @@ finish() {
 }
 
 (( $# <= 1 )) || die 'Use --help for usage.'
-mode=${1-}
 case $mode in
     --help|-h) usage; exit 0 ;;
-    --dry-run)
-        printf 'E4 dry run: %d executions, %d bytes. A and C ignore BUFSIZE=128.\n' "$total" "$source_bytes"
+    --dry-run|--large-dry-run)
+        printf 'E4 dry run: %d executions, %d bytes. %s\n' "$total" "$source_bytes" "$buffer_note"
         run_plan
         exit 0 ;;
-    ''|--check|--new-run) ;;
+    ''|--check|--new-run|--large) ;;
     *) die 'Unknown option. Use --help for usage.' ;;
 esac
 
@@ -276,12 +305,14 @@ if [[ $mode == --new-run ]]; then
     results=$(mktemp -d "$results/e4_run_XXXXXXXX")
 fi
 [[ -w $results ]] || die "Cannot write to $results"
-for file in e4_raw.csv e4_summary.csv e4_environment.csv; do
+for file in "${prefix}_raw.csv" "${prefix}_summary.csv" "${prefix}_environment.csv"; do
     if [[ -e $results/$file || -L $results/$file ]]; then
+        if [[ $mode == --large ]]; then die "$results/$file already exists."; fi
         die "$results/$file already exists. Use --new-run to keep both result sets."
     fi
 done
 
+if [[ $mode == --large ]]; then check_large_space "$((2 * source_bytes))"; fi
 head -c "$source_bytes" /dev/urandom >source.bin
 [[ $(stat -c %s source.bin) == "$source_bytes" ]] || die 'Unexpected source size.'
 source_id=$(stat -c '%d:%i:%y:%z' source.bin)
