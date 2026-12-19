@@ -154,8 +154,8 @@ int parse_line(const char *line, struct command *cmd)
                 struct redirection *r;
 
                 *w = '\0';
-                /* "file>x" ends the word "file"; "2>x" makes 2 part of the operator */
-                if (w != word && (quoted || !all_digits(word)))
+                /* "file>x" and "''>x" end the word; "2>x" makes 2 part of the operator */
+                if (quoted || (w != word && !all_digits(word)))
                     break;
                 if (pending != NULL) {
                     fprintf(stderr, "minishell: syntax error: missing file name after redirection\n");
@@ -231,7 +231,9 @@ int run_command(struct command *cmd)
         if (b != NULL) {
             int ret = b->func(cmd->argc, cmd->argv);
 
-            fflush(stdout);
+            /* a failed write (e.g. to /dev/full) must not look like success */
+            if (fflush(stdout) == EOF && ret == 0)
+                ret = 1;
             fflush(stderr);
             /* _exit, not exit: exit() could move the shared stdin offset of the parent */
             _exit(ret);
