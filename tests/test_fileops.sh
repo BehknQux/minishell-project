@@ -158,6 +158,18 @@ parent_mask() {
         [[ $(stat -c %04a after-mask) == 0640 ]]
 }
 
+mask_directories() {
+    # myumask creates its private directory in /tmp regardless of TMPDIR.
+    find /tmp -maxdepth 1 -name 'minishell-umask-??????' -type d -uid "$EUID" | sort
+}
+
+mask_output_failure() {
+    mask_directories >mask.before &&
+        rejects 'myumask 022 > /dev/full' 'myumask: stdout:' &&
+        mask_directories >mask.after &&
+        cmp -s mask.before mask.after
+}
+
 copy_file() {
     local method=$1 size=$2 sample=$3 action=$4
     local dst="out-$method-$size-$sample-$action"
@@ -219,6 +231,11 @@ for mask in 888 abc -1 1000; do
     check "myumask_invalid_$mask" rejects "myumask $mask" 'myumask: invalid mask'
 done
 check myumask_parent_unchanged parent_mask
+if [[ -c /dev/full && -w /dev/full ]]; then
+    check myumask_output_failure mask_output_failure
+else
+    printf 'SKIP: myumask_output_failure (/dev/full unavailable)\n'
+fi
 
 # 65539 bytes, with NUL and 0xFF, leave a partial block for every buffer size.
 if (( ! shell_blocked )); then

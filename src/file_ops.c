@@ -147,11 +147,13 @@ int cmd_myumask(int argc, char **argv)
     if (fd != -1) {
         if (stat(path, &info) == -1) {
             status = path_error("myumask: stat", path);
-        } else {
-            printf("Old mask: %03o\nNew mask: %03o\n",
-                   (unsigned)old_mask, (unsigned)mask);
-            printf("Resulting file permissions: %04o\n",
-                   (unsigned)(info.st_mode & 0777));
+        } else if (printf("Old mask: %03o\nNew mask: %03o\n",
+                          (unsigned)old_mask, (unsigned)mask) < 0 ||
+                   printf("Resulting file permissions: %04o\n",
+                          (unsigned)(info.st_mode & 0777)) < 0 ||
+                   fflush(stdout) == EOF) {
+            perror("myumask: stdout");
+            status = 1;
         }
         if (close(fd) == -1)
             status = path_error("myumask: close", path);
