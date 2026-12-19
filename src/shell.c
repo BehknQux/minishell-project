@@ -8,8 +8,37 @@
 #include <unistd.h>
 
 #include "shell.h"
+#include "dir_manager.h"
+#include "file_ops.h"
 
 #define MAX_FD 255
+
+struct builtin {
+    const char *name;
+    int (*func)(int argc, char **argv);
+};
+
+static const struct builtin builtins[] = {
+    { "myls",        cmd_myls },
+    { "mydu",        cmd_mydu },
+    { "mylink",      cmd_mylink },
+    { "mysymlink",   cmd_mysymlink },
+    { "myreadlink",  cmd_myreadlink },
+    { "mychmod",     cmd_mychmod },
+    { "myumask",     cmd_myumask },
+    { "myunlink",    cmd_myunlink },
+    { "mycat_bench", cmd_mycat_bench },
+};
+
+static const struct builtin *find_builtin(const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++)
+        if (strcmp(builtins[i].name, name) == 0)
+            return &builtins[i];
+    return NULL;
+}
 
 static int all_digits(const char *s)
 {
@@ -193,9 +222,20 @@ int run_command(struct command *cmd)
     }
 
     if (pid == 0) {
-        /* only the child changes its descriptors, the shell keeps its own */
+        const struct builtin *b;
+
         if (apply_redirections(cmd->redirs, cmd->nredirs) < 0)
             _exit(1);
+
+        b = find_builtin(cmd->argv[0]);
+        if (b != NULL) {
+            int ret = b->func(cmd->argc, cmd->argv);
+
+            fflush(stdout);
+            fflush(stderr);
+            /* _exit, not exit: exit() could move the shared stdin offset of the parent */
+            _exit(ret);
+        }
 
         execvp(cmd->argv[0], cmd->argv);
         if (errno == ENOENT) {
