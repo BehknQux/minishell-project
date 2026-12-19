@@ -2,42 +2,19 @@
 
 *Büşranur Alaftargil (Student 3)*
 
-### File names and permissions
+### File names, permissions and open descriptors
 
-In `src/file_ops.c`, `mylink` creates a hard link with `link()`. Both names refer to the same inode and share the file's contents and permissions. Removing either name leaves the other usable. `mysymlink` stores a pathname with `symlink()`. Even for a dangling link, `myreadlink` retrieves that pathname with `readlink()`. It doubles the buffer and retries if the buffer fills, then adds the terminating null byte. `myunlink` removes a directory entry with `unlink()`, leaving a symbolic link's target intact.
+`mylink` creates a hard link to the same inode, so both names share contents and permissions. `mysymlink` stores a pathname that `myreadlink` can retrieve even for a dangling link. If `readlink()` fills its buffer, the command retries with a larger buffer before adding the null terminator. `myunlink` removes a directory entry. Removing a symbolic link leaves its target intact.
 
-`mychmod` validates octal modes from `0000` to `07777` before calling `chmod()`. The shell design assigns `myumask` to a child process to preserve the parent's mask. The command applies a mask from `000` to `0777` with `umask()` and requests mode `0666` for a temporary file in a private directory. Mask `022`, for example, yields `0644`. The command restores the original mask, reports permissions using `stat()` and removes both temporary resources.
+`mychmod` accepts octal modes from `0000` to `07777`. The shell runs `myumask` in a child process so the parent's mask remains unchanged. The child applies a mask from `000` to `0777` and requests mode `0666` for a temporary file in a private directory. Masks `022` and `077` yielded `0644` and `0600`, respectively. The child restores its mask, reports the mode from `stat()` and removes both temporary resources even if output fails.
 
-### Access through an open file descriptor
+**Access after unlink.** In `tests/unlink_demo.c`, `unlink()` removed the file's only name. A subsequent `stat()` failed with `ENOENT`. On the open descriptor, `fstat()` showed the same device and inode (69627 in this run) as the link count fell from 1 to 0. After `lseek()` reset the offset, `read()` recovered all 43 bytes and `memcmp()` confirmed an exact match. The program closed the descriptor and removed the directory. The filesystem can reclaim storage after the last reference disappears. Physical block reclamation was not measured.
 
-In `tests/unlink_demo.c`, the program wrote 43 bytes to a new file and called `unlink()` while keeping its descriptor open. Table 1 records one run.
+### Copy methods
 
-**Table 1. File identity and pathname access during the unlink demonstration.**
+`mycat_bench` uses `read()` and `write()` in A and B. Method C uses `fgetc()` and `fputc()`, storing input in an `int` to distinguish `0xFF` from `EOF`. Method D uses `fread()` and `fwrite()`. A and C request one byte per call and ignore the buffer size argument. B and D transfer blocks.
 
-| Observation | Before `unlink()` | After `unlink()` |
-|---|---|---|
-| Pathname | Created by `open()` | `stat()` failed with `ENOENT` |
-| Inode number from `fstat()` | 69376 | 69376 |
-| Hard link count | 1 | 0 |
-
-The unchanged device and inode numbers identified the same file. The link count tracked directory entries, while the descriptor retained an independent reference. After `lseek()` reset the offset, `read()` recovered all 43 bytes and `memcmp()` confirmed an exact match. The program closed the descriptor and removed the directory. Storage becomes eligible for reclamation when the last reference disappears. The demonstration did not measure physical block reclamation.
-
-### File copying methods
-
-Table 2 lists the four `mycat_bench` methods. A and B use system calls, while C and D use the standard C library. A and C ignore the buffer size argument. Both request one byte at a time, although the library can buffer data internally in Method C.
-
-**Table 2. Copy methods and planned E4 configurations.**
-
-| Method | I/O functions | Bytes per request | Configurations |
-|:---:|---|---|---:|
-| A | `read`, `write` | 1 | 1 |
-| B | `read`, `write` | 128, 1024, 8192, 65536 | 4 |
-| C | `fgetc`, `fputc` | 1 | 1 |
-| D | `fread`, `fwrite` | 128, 1024, 8192, 65536 | 4 |
-
-Before truncation, `mycat_bench` compares device and inode numbers using `fstat()` on both descriptors. It rejects destinations that refer to the source, including hard and symbolic links.
-
-All methods preserve null bytes. Method C stores `fgetc()` results in an `int` to distinguish `0xFF` from `EOF`. B and D complete partial writes and copy only the bytes read. A and B retry interrupted system calls. Cleanup flushes output streams, closes files and frees buffers. I/O errors, including flush and close failures, produce a nonzero status.
+Before truncation, the command compares device and inode numbers from `fstat()` on both descriptors. It rejects any destination that refers to the source, including hard and symbolic links. All methods preserve null bytes and report I/O errors. Block transfers handle partial writes. Cleanup checks flush and close operations and frees buffers.
 
 ### E4 research question and hypotheses
 
@@ -47,26 +24,43 @@ All methods preserve null bytes. Method C stores `fgetc()` results in an `int` t
 >
 > H2: Increasing the buffer size used for read()/write() initially improves performance; however, the improvement is not expected to continue at the same rate under all conditions.
 
-**Theoretical expectations.** Assuming full transfers and excluding the final end-of-file check, a 20 MiB copy would require 20,971,520 `read()` and `write()` pairs in A and 2,560 in B at 8192 bytes. Fewer system calls could reduce elapsed time (H1). As data transfer costs dominate, larger buffers may yield diminishing gains (H2).
+### Experimental design and validation
 
-### E4 experimental design
+We tested commit `b55aabd` on [Ubuntu 22.04.3 LTS under WSL2](../results/e4_environment.csv) with an Intel Core i7-11800H and an ext4 filesystem. GCC 11.4.0 compiled the integrated shell with zero warnings. It passed 84/84 Student 3 integration checks and 24/24 shell checks. A teammate independently reported 84/84 checks passing on Linux with GCC 13 and AddressSanitizer.
 
-- The **independent variables** are the copy method (A–D) and, for B and D only, the buffer size listed in Table 2.
-- The **dependent variables** are elapsed time (`real`), user CPU time (`user`) and kernel CPU time (`system`). GNU `/usr/bin/time` will measure each in seconds, including shell startup and dispatch.
-- The **controlled variables** include the host, minishell build, filesystem and input. All runs will use one 20 MiB binary source generated from `/dev/urandom` and a fresh destination in the same directory.
+The independent variables were the copy method and, for B and D, the buffer size. All 30 runs used the same 20 MiB binary source and shell build. We ran each of the ten configurations three consecutive times in Table 1 order, with a fresh destination each time.
 
-After verifying a small binary copy through the integrated shell, `tests/bench.sh` will run the ten configurations in Table 2 in order. Three consecutive repetitions per configuration give 30 planned timed executions.
+GNU `/usr/bin/time` measured elapsed (real), user CPU and system CPU time, including shell startup and dispatch. Source generation and verification occurred outside the timed interval. File size checks and bytewise comparison with `cmp` confirmed 30/30 correct copies. The source's SHA-256 digest, inode and modification time remained unchanged.
 
-Source generation, verification and aggregation fall outside the timed interval. After each run, the script checks the exit status, compares file sizes, verifies byte equality with `cmp` and checks the source against its original SHA-256 digest and metadata. It retains slow and failed runs. Only successful runs contribute to each configuration's arithmetic means.
+### E4 results
 
-The script records the environment and run order. It leaves filesystem caches intact, so generation and verification may warm the cache and favor later runs. Three repetitions limit estimates of variability. Without `fsync()`, completion does not establish that data reached persistent storage.
+**Table 1. [Arithmetic mean times](../results/e4_summary.csv) in seconds for three runs per configuration.**
 
-### Functional validation
+| Method | Bytes per request | Real (s) | User (s) | System (s) |
+|:---:|---:|---:|---:|---:|
+| A | 1 | 10.620 | 1.313 | 9.300 |
+| B | 128 | 0.100 | 0.010 | 0.087 |
+| B | 1,024 | 0.027 | 0.000 | 0.017 |
+| B | 8,192 | 0.010 | 0.000 | 0.010 |
+| B | 65,536 | 0.007 | 0.000 | 0.003 |
+| C | 1 | 0.107 | 0.093 | 0.013 |
+| D | 128 | 0.017 | 0.000 | 0.013 |
+| D | 1,024 | 0.013 | 0.000 | 0.010 |
+| D | 8,192 | 0.013 | 0.000 | 0.003 |
+| D | 65,536 | 0.010 | 0.000 | 0.007 |
 
-Earlier testing reported 331/331 successful standalone checks and 109/109 successful copy correctness checks. At revision `36665bd`, the 83 planned checks in `tests/test_fileops.sh` yielded **1 PASS, 1 FAIL, 81 BLOCKED**. The unlink demonstration passed. The dispatch check failed because that shell printed arguments without executing `myreadlink`, leaving 81 checks unexecuted. Revision `43ac047` adds command dispatch. Testing that shell with the Student 3 implementation remains pending.
+The [raw GNU time readings](../results/e4_raw.csv) had a resolution of 0.01 s. The third decimal reflects averaging. For B at 65,536 bytes, the [three readings](../results/e4_results.csv) of 0.01, 0.01 and 0.00 s averaged approximately 0.007 s. A displayed zero can represent time below the reporting resolution.
 
-### E4 results and discussion
+![Mean real time in seconds for methods B and D at four buffer sizes](../results/e4_chart.png)
 
-**Pending integrated shell testing and E4 measurements.** The performance chart, answer to RQ4 and evaluation of both hypotheses await verified benchmark data.
+*Figure 1. Mean elapsed time for buffered system calls (B) and standard C block I/O (D). Each horizontal step increases the buffer size eightfold.*
 
-For RQ4, the analysis will compare all three mean times for A and C at one byte per request and for B and D at each matching buffer size. For H1, it will compare mean elapsed time for A with that for each B configuration. For H2, it will examine changes in mean elapsed time with each eightfold increase in B's buffer size. Conclusions will be limited to the tested conditions.
+### Interpretation and limitations
+
+**H1 is supported.** Mean elapsed time was 10.62 s for A and 0.100 s for the slowest B configuration. A issues one read and one write per byte, incurring repeated kernel transitions. Its mean system CPU time was 9.30 s. B spreads that overhead across a block of bytes.
+
+**H2 is consistent with the observed pattern.** Successive eightfold increases in B's buffer size reduced mean elapsed time by approximately 0.073, 0.017 and 0.003 s. The final gain was smaller than one timer step.
+
+**RQ4.** The standard C library's advantage depended on request size. For one-byte requests, A took about 100 times as long as C, which averaged 0.107 s. Standard C streams can serve many character operations from internal buffers, reducing system calls. D had lower mean times than B at 128 and 1,024 bytes. At both 8,192 and 65,536 bytes, B's three runs totaled just 0.01 s less than D's. This difference of one timer step across three runs leaves both comparisons inconclusive.
+
+We did not clear filesystem caches. Source generation and verification may have favored later runs in the fixed order. Three repetitions on one WSL2 host limit generalization. We make no claim of statistical significance. Without `fsync()`, the timings do not establish when data reached persistent storage.
