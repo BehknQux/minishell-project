@@ -68,7 +68,7 @@ src/            main.c, shell.c, redirection.c   (Student 1)
                 dir_manager.c                     (Student 2)
                 file_ops.c                        (Student 3)
 tests/          test_suite.sh, test_shell.sh, test_dir.sh, test_fileops.sh,
-                unlink_demo.c, e1_redirection.sh, bench.sh
+                unlink_demo.c, e1_redirection.sh, bench_dir.sh, bench.sh
 doc/            Project_Report.pdf, sections/, results/
 ```
 
@@ -79,6 +79,7 @@ doc/            Project_Report.pdf, sections/, results/
 | All tests | `make test` | PASS/FAIL per check |
 | unlink with an open fd | `make unlink_demo && ./tests/unlink_demo` | |
 | E1 redirection order | `bash tests/e1_redirection.sh` | `doc/results/e1_redirection.md` |
+| E2/E3 directory benchmark | `bash tests/bench_dir.sh` | `doc/results/e2_*.csv`, `e3_*.csv` |
 | E4 copy benchmark | `bash tests/bench.sh` (`--help` for options) | `doc/results/e4_*.csv`, `e4_chart.png` |
 
 Tests create their files in a temporary directory and remove it at the end.
