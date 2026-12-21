@@ -1,0 +1,10 @@
+field,value
+date,"2026-12-21T06:34:38Z"
+os,"Debian GNU/Linux 13 (trixie)"
+kernel,"Linux 6.18.64 x86_64 GNU/Linux"
+filesystem,"ext2/ext3"
+filesystem_mount,"ext4"
+cpu,"INTEL(R) XEON(R) PLATINUM 8573C"
+compiler,"gcc (Debian 14.2.0-19) 14.2.0"
+timer,"Bash time (TIMEFORMAT=%3R,%3U,%3S)"
+flags,"-std=c11 -Wall -Wextra -Wpedantic -D_POSIX_C_SOURCE=200809L -Iinclude"
