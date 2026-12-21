@@ -8,7 +8,7 @@ directory analysis, file/link operations and a copy benchmark.
 |---|---|---|
 | Ahmet Hamza Tok | b221202050 | Student 1: shell, redirections, E1 |
 | Buse Selin Yaman | b221202008 | Student 2: `myls`, `mydu`, E2/E3 |
-| Büşranur Alaftargil | b221202056 | Student 3: file operations, copy benchmark, E4 |
+| Büşranur Alaftargil | b211202056 | Student 3: file operations, copy benchmark, E4 |
 
 ## Build
 
