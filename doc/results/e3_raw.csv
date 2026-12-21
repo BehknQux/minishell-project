@@ -1,0 +1,13 @@
+tree,tracking,run,regular_entries,unique_files,total_bytes,expected_unique_bytes,expected_mode_bytes,deviation_bytes,errors,exit_code,real_s,user_s,system_s
+without_links,enabled,1,3,3,7168,7168,7168,0,0,0,0.002,0.000,0.002
+without_links,enabled,2,3,3,7168,7168,7168,0,0,0,0.002,0.002,0.000
+without_links,enabled,3,3,3,7168,7168,7168,0,0,0,0.001,0.002,0.000
+without_links,disabled,1,3,3,7168,7168,7168,0,0,0,0.003,0.004,0.000
+without_links,disabled,2,3,3,7168,7168,7168,0,0,0,0.002,0.002,0.000
+without_links,disabled,3,3,3,7168,7168,7168,0,0,0,0.002,0.002,0.000
+with_links,enabled,1,6,3,7168,7168,7168,0,0,0,0.002,0.001,0.001
+with_links,enabled,2,6,3,7168,7168,7168,0,0,0,0.002,0.002,0.000
+with_links,enabled,3,6,3,7168,7168,7168,0,0,0,0.002,0.002,0.000
+with_links,disabled,1,6,3,14336,7168,14336,7168,0,0,0.002,0.001,0.001
+with_links,disabled,2,6,3,14336,7168,14336,7168,0,0,0.002,0.002,0.000
+with_links,disabled,3,6,3,14336,7168,14336,7168,0,0,0.003,0.003,0.001
